@@ -39,6 +39,9 @@ public interface IPlugin
     /// Initializes the plugin with the specified bootstrap context.
     /// </summary>
     /// <param name="context">The context used to initialize the plugin.</param>
+    /// <remarks>
+    /// Called after all loaded plugins have registered their services, in dependency order.
+    /// </remarks>
     virtual void Initialize(PluginBootstrapContext context)
     {
         return;
@@ -48,6 +51,7 @@ public interface IPlugin
     /// Registers the plugin's services with the provided service collection.
     /// </summary>
     /// <param name="services">The service collection to register services with.</param>
+    /// <remarks>Called for all loaded plugins before any plugin is initialized.</remarks>
     virtual void RegisterServices(IServiceCollection services)
     {
         return;

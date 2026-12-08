@@ -11,41 +11,77 @@ namespace QuantumKat.PluginSDK.Core.Extensions;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
-    /// Adds the Plugin SDK services to the service collection and returns a shared service provider
-    /// that can be used to manage plugins and maintain DI consistency between the main application and plugins.
+    /// Adds the Plugin SDK services to the service collection and returns a builder for managing plugins
+    /// and maintaining DI consistency between the main application and plugins.
     /// </summary>
     /// <param name="services">The service collection to add Plugin SDK services to.</param>
     /// <param name="configuration">The configuration instance.</param>
     /// <param name="logger">The logger instance.</param>
     /// <returns>A <see cref="PluginSDKBuilder"/> that can be used to configure and manage plugins.</returns>
-    public static PluginSDKBuilder AddPluginSDK(this IServiceCollection services, IConfiguration configuration, ILogger logger)
+    public static PluginSDKBuilder AddPluginSDK(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        ILogger logger)
+    {
+        return AddPluginSDK(services, configuration, logger, null);
+    }
+
+    /// <summary>
+    /// Adds the Plugin SDK services and optionally loads plugins from the specified assembly paths.
+    /// </summary>
+    /// <param name="services">The service collection to add Plugin SDK services to.</param>
+    /// <param name="configuration">The configuration instance.</param>
+    /// <param name="logger">The logger instance.</param>
+    /// <param name="pluginPaths">Optional paths to plugin assemblies to load during registration.</param>
+    /// <returns>A <see cref="PluginSDKBuilder"/> that can be used to configure and manage plugins.</returns>
+    public static PluginSDKBuilder AddPluginSDK(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        ILogger logger,
+        IEnumerable<string>? pluginPaths)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(logger);
 
-        // Register the shared service provider
         var sharedServiceProvider = new SharedServiceProvider(services);
         services.AddSingleton<IPluginServiceProvider>(sharedServiceProvider);
 
-        // Register the plugin manager
-        services.AddSingleton(provider => new PluginManager(
-            provider.GetRequiredService<IPluginServiceProvider>(),
-            configuration,
-            logger));
+        var pluginManager = new PluginManager(sharedServiceProvider, configuration, logger);
+        services.AddSingleton(pluginManager);
+        services.AddSingleton<IPluginManager>(pluginManager);
 
-        return new PluginSDKBuilder(sharedServiceProvider, configuration, logger);
+        var builder = new PluginSDKBuilder(sharedServiceProvider, pluginManager);
+        if (pluginPaths is not null)
+        {
+            builder.LoadPlugins(pluginPaths);
+        }
+
+        return builder;
     }
 }
 
 /// <summary>
 /// Builder for configuring and managing the Plugin SDK.
 /// </summary>
-public class PluginSDKBuilder(IPluginServiceProvider sharedServiceProvider, IConfiguration configuration, ILogger logger)
+public class PluginSDKBuilder
 {
-    private readonly IPluginServiceProvider _sharedServiceProvider = sharedServiceProvider;
-    private readonly IConfiguration _configuration = configuration;
-    private readonly ILogger _logger = logger;
+    private readonly IPluginServiceProvider _sharedServiceProvider;
+    private readonly PluginManager _pluginManager;
+
+    public PluginSDKBuilder(
+        IPluginServiceProvider sharedServiceProvider,
+        IConfiguration configuration,
+        ILogger logger)
+        : this(sharedServiceProvider, new PluginManager(sharedServiceProvider, configuration, logger))
+    {
+    }
+
+    internal PluginSDKBuilder(IPluginServiceProvider sharedServiceProvider, PluginManager pluginManager)
+    {
+        _sharedServiceProvider = sharedServiceProvider;
+        _pluginManager = pluginManager;
+    }
 
     /// <summary>
     /// Gets the shared service provider instance.
@@ -53,15 +89,13 @@ public class PluginSDKBuilder(IPluginServiceProvider sharedServiceProvider, ICon
     public IPluginServiceProvider SharedServiceProvider => _sharedServiceProvider;
 
     /// <summary>
-    /// Loads plugins from the specified paths and registers their services.
+    /// Loads plugins from the specified paths, registers their services, and initializes them.
     /// </summary>
     /// <param name="pluginPaths">The paths to the plugin assemblies.</param>
     /// <returns>The current builder instance for method chaining.</returns>
     public PluginSDKBuilder LoadPlugins(IEnumerable<string> pluginPaths)
     {
-        var pluginManager = new PluginManager(_sharedServiceProvider, _configuration, _logger);
-        pluginManager.LoadPlugins(pluginPaths);
-        pluginManager.RegisterAllPluginServices();
+        _pluginManager.LoadPlugins(pluginPaths);
         return this;
     }
 

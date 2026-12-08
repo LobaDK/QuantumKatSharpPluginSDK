@@ -119,6 +119,21 @@ public class PluginManagerTests
         pluginManager.LoadPlugins(testPluginPaths);
     }
 
+    [Fact]
+    public void LoadPlugins_RegistersAllServicesBeforeInitializingPlugins()
+    {
+        var pluginPath = PluginCompiler.CreatePluginAssembly(
+            name: "InitializationOrderPlugin",
+            version: "1.0.0",
+            validateInitializationOrder: true);
+        var sharedServiceProvider = new SharedServiceProvider(new ServiceCollection());
+        var pluginManager = new PluginManager(sharedServiceProvider, _configurationMock.Object, _logger);
+
+        pluginManager.LoadPlugins([pluginPath], true);
+
+        Assert.Contains(pluginManager.LoadedPlugins, plugin => plugin.Name == "InitializationOrderPlugin");
+    }
+
     /// <summary>
     /// Tests registering services from loaded test plugins.
     /// </summary>

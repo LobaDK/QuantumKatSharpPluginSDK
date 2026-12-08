@@ -10,7 +10,8 @@ public interface IPluginManager
     public List<IPlugin> LoadedPlugins { get; }
     
     /// <summary>
-    /// Loads and initializes plugins from the specified collection of plugin assembly file paths.
+    /// Loads plugins from the specified assembly paths, registers their services, then initializes them
+    /// in dependency order.
     /// </summary>
     /// <param name="pluginPaths">
     /// An <see cref="IEnumerable{String}"/> containing the file paths to the plugin assemblies to load.
@@ -18,7 +19,8 @@ public interface IPluginManager
     void LoadPlugins(IEnumerable<string> pluginPaths, bool throwOnError = true);
 
     /// <summary>
-    /// Registers all services provided by the loaded plugins into the shared service provider.
+    /// Registers services from any loaded plugins that have not yet registered their services.
+    /// This is normally performed by <see cref="LoadPlugins"/> and is safe to call again.
     /// </summary>
     void RegisterAllPluginServices();
 

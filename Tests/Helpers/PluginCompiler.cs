@@ -25,7 +25,8 @@ public static class PluginCompiler
         string version,
         string? description = null,
         string? author = null,
-        Dictionary<string, List<string>>? dependencies = null)
+        Dictionary<string, List<string>>? dependencies = null,
+        bool validateInitializationOrder = false)
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "PluginTests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
@@ -50,7 +51,9 @@ public static class PluginCompiler
             $"        public string Version => \"{version}\";",
             $"        public string Author => \"{author ?? "Tests"}\";",
             $"        public Dictionary<string, List<string>> PluginDependencies => {depLiteral};",
-            "        public void Initialize(PluginBootstrapContext context) { }",
+            validateInitializationOrder
+                ? $"        public void Initialize(PluginBootstrapContext context) {{ context.CoreServices.GetRequiredService<{name}Marker>(); }}"
+                : "        public void Initialize(PluginBootstrapContext context) { }",
             $"        public void RegisterServices(IServiceCollection services) => services.AddSingleton<{name}Marker>();",
             "    }",
             $"    public class {name}Marker {{ }}",

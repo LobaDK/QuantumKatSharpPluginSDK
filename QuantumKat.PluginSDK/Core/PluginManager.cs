@@ -10,13 +10,17 @@ namespace QuantumKat.PluginSDK.Core;
 /// </summary>
 public class PluginManager : IPluginManager
 {
-    private readonly List<(IPlugin plugin, PluginLoadContext context)> _loadedPlugins = [];
+    private sealed record LoadedPlugin(IPlugin Plugin, PluginLoadContext LoadContext, string Path);
+
+    private readonly List<LoadedPlugin> _loadedPlugins = [];
     private readonly IConfiguration _configuration;
     private readonly ILogger _logger;
     private readonly IPluginServiceProvider _sharedServiceProvider;
     private readonly PluginEventRegistry _eventRegistry = new();
+    private int _registeredPluginCount;
+    private int _initializedPluginCount;
 
-    public List<IPlugin> LoadedPlugins => [.. _loadedPlugins.Select(lp => lp.plugin)];
+    public List<IPlugin> LoadedPlugins => [.. _loadedPlugins.Select(lp => lp.Plugin)];
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PluginManager"/> class.
@@ -33,7 +37,7 @@ public class PluginManager : IPluginManager
 
     private class PluginMetadata
     {
-        public required Type PluginType { get; set; }
+        public required IPlugin Plugin { get; set; }
         public required string Name { get; set; }
         public required string Version { get; set; }
         public required Dictionary<string, List<string>> Dependencies { get; set; }
@@ -53,8 +57,9 @@ public class PluginManager : IPluginManager
     /// <item>Creates a new <c>PluginLoadContext</c> for isolation.</item>
     /// <item>Loads the assembly from the specified path.</item>
     /// <item>Searches for a non-abstract type implementing <see cref="IPlugin"/>.</item>
-    /// <item>Instantiates the plugin and initializes it with a <see cref="PluginBootstrapContext"/>.</item>
-    /// <item>Adds the loaded plugin and its context to the internal collection.</item>
+    /// <item>Instantiates each plugin once and resolves dependency order.</item>
+    /// <item>Registers services from all resolved plugins and rebuilds the shared service provider.</item>
+    /// <item>Initializes plugins in dependency order with the final shared service provider.</item>
     /// </list>
     /// If any step fails, the error is logged and the method continues with the next plugin.
     /// </remarks>
@@ -88,9 +93,10 @@ public class PluginManager : IPluginManager
                 var context = new PluginLoadContext(pluginDll);
                 var assembly = context.LoadFromAssemblyPath(pluginDll);
                 var pluginTypes = assembly.GetTypes()
-                    .Where(t => typeof(IPlugin).IsAssignableFrom(t) && !t.IsAbstract);
+                    .Where(t => typeof(IPlugin).IsAssignableFrom(t) && !t.IsAbstract)
+                    .ToList();
 
-                if (pluginTypes == null)
+                if (pluginTypes.Count == 0)
                 {
                     _logger.LogWarning("No valid IPlugin implementation found in assembly: {pluginPath}", pluginDll);
                     if (throwOnError)
@@ -114,7 +120,7 @@ public class PluginManager : IPluginManager
 
                     discovered.Add(new PluginMetadata
                     {
-                        PluginType = pluginType,
+                        Plugin = pluginInstance,
                         Name = pluginInstance.Name,
                         Version = pluginInstance.Version,
                         Dependencies = pluginInstance.PluginDependencies ?? [],
@@ -210,40 +216,10 @@ public class PluginManager : IPluginManager
             }
         }
 
-        foreach (var meta in sorted)
-        {
-            try
-            {
-                if (Activator.CreateInstance(meta.PluginType) is not IPlugin pluginInstance)
-                {
-                    _logger.LogError("Failed to create an instance of plugin type: {plugintype}", meta.PluginType.FullName);
-                    if (throwOnError)
-                    {
-                        throw new InvalidOperationException($"Failed to create an instance of plugin type: {meta.PluginType.FullName}");
-                    }
-                    continue;
-                }
-                var bootstrapContext = new PluginBootstrapContext
-                {
-                    Configuration = _configuration,
-                    Logger = _logger,
-                    CoreServices = _sharedServiceProvider.ServiceProvider,
-                    PluginDirectory = Path.GetDirectoryName(meta.Path) ?? string.Empty,
-                    EventRegistry = _eventRegistry,
-                    SharedServiceProvider = _sharedServiceProvider
-                };
-                pluginInstance.Initialize(bootstrapContext);
-                _loadedPlugins.Add((pluginInstance, meta.LoadContext));
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to initialize plugin: {plugin}", meta.Name);
-                if (throwOnError)
-                {
-                    throw;
-                }
-            }
-        }
+        _loadedPlugins.AddRange(sorted.Select(meta => new LoadedPlugin(meta.Plugin, meta.LoadContext, meta.Path)));
+
+        RegisterAllPluginServices();
+        InitializePlugins(throwOnError);
     }
 
     /// <summary>
@@ -281,20 +257,55 @@ public class PluginManager : IPluginManager
     }
 
     /// <summary>
-    /// Registers all services provided by the loaded plugins into the shared service provider.
-    /// Iterates through each loaded plugin and invokes its <c>RegisterServices</c> method,
-    /// allowing the plugin to add its services to the application's dependency injection container.
-    /// After all services are registered, the service provider is rebuilt to ensure consistency.
+    /// Registers services from loaded plugins that have not yet registered their services.
+    /// After registration, the service provider is rebuilt. Calling this again without loading
+    /// additional plugins does not register services or rebuild the provider a second time.
     /// </summary>
     public void RegisterAllPluginServices()
     {
+        if (_registeredPluginCount == _loadedPlugins.Count)
+        {
+            return;
+        }
+
+        var firstUnregisteredPlugin = _registeredPluginCount;
         _sharedServiceProvider.RegisterServicesAndRebuild(services =>
         {
-            foreach (var (plugin, _) in _loadedPlugins)
+            for (var index = firstUnregisteredPlugin; index < _loadedPlugins.Count; index++)
             {
-                plugin.RegisterServices(services);
+                _loadedPlugins[index].Plugin.RegisterServices(services);
             }
         });
+        _registeredPluginCount = _loadedPlugins.Count;
+    }
+
+    private void InitializePlugins(bool throwOnError)
+    {
+        while (_initializedPluginCount < _loadedPlugins.Count)
+        {
+            var loadedPlugin = _loadedPlugins[_initializedPluginCount++];
+            try
+            {
+                var bootstrapContext = new PluginBootstrapContext
+                {
+                    Configuration = _configuration,
+                    Logger = _logger,
+                    CoreServices = _sharedServiceProvider.ServiceProvider,
+                    PluginDirectory = Path.GetDirectoryName(loadedPlugin.Path) ?? string.Empty,
+                    EventRegistry = _eventRegistry,
+                    SharedServiceProvider = _sharedServiceProvider
+                };
+                loadedPlugin.Plugin.Initialize(bootstrapContext);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to initialize plugin: {plugin}", loadedPlugin.Plugin.Name);
+                if (throwOnError)
+                {
+                    throw;
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -305,7 +316,7 @@ public class PluginManager : IPluginManager
     public async Task StartAllPluginsAsync(CancellationToken cancellationToken)
     {
         List<IThreadedPlugin> threadedPlugins = [.. _loadedPlugins
-            .Select(lp => lp.plugin)
+            .Select(lp => lp.Plugin)
             .OfType<IThreadedPlugin>()];
 
         if (threadedPlugins.Count == 0)
@@ -340,7 +351,7 @@ public class PluginManager : IPluginManager
     public async Task StopAllPluginsAsync(CancellationToken cancellationToken)
     {
         List<IThreadedPlugin> threadedPlugins = [.. _loadedPlugins
-            .Select(lp => lp.plugin)
+            .Select(lp => lp.Plugin)
             .OfType<IThreadedPlugin>()];
 
         if (threadedPlugins.Count == 0)

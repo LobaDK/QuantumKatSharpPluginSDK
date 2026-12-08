@@ -11,6 +11,9 @@ namespace QuantumKat.PluginSDK.Core;
 /// <remarks>
 /// This context is typically passed to plugins during initialization to provide access to configuration,
 /// logging, core services, and plugin-specific resources.
+/// The configuration is shared with every plugin and represents host-provided settings. Use
+/// <c>Plugins:{PluginName}</c> sections for plugin-specific values; services registered by all plugins
+/// are available through <see cref="CoreServices"/> during initialization.
 /// </remarks>
 public class PluginBootstrapContext
 {
