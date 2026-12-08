@@ -1,146 +1,90 @@
-# Plugin SDK Dependency Injection Integration
+# Dependency injection
 
-## Overview
+The SDK maintains one Microsoft `IServiceCollection` and rebuilds one shared `IServiceProvider` as host and plugin services are registered.
 
-The Plugin SDK now supports shared dependency injection between the main application and plugins. This ensures that both the main application and plugins share the same service provider instance, maintaining consistency and allowing services to be shared seamlessly.
-
-## Key Components
-
-### 1. IPluginServiceProvider
-An interface that manages a shared service provider that can be rebuilt as plugins register new services.
-
-### 2. SharedServiceProvider
-The concrete implementation of `IPluginServiceProvider` that maintains a single service collection and rebuilds the service provider when needed.
-
-### 3. Updated PluginBootstrapContext
-Now includes a `SharedServiceProvider` property that plugins can use to register additional services dynamically.
-
-## Usage Examples
-
-### Basic Setup
+## Host setup
 
 ```csharp
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
-using QuantumKat.PluginSDK.Core.Extensions;
-
-// Create your service collection
 var services = new ServiceCollection();
+services.AddSingleton<IMainService, MainService>();
 
-// Add your main application services
-services.AddLogging();
-services.AddSingleton<IMyMainService, MyMainService>();
-
-// Add configuration
-var configuration = new ConfigurationBuilder()
-    .AddJsonFile("appsettings.json")
-    .Build();
-
-var logger = LoggerFactory.Create(builder => builder.AddConsole())
-    .CreateLogger<Program>();
-
-// Add Plugin SDK and load plugins
-var serviceProvider = services
+IServiceProvider appServices = services
     .AddPluginSDK(configuration, logger)
-    .LoadPlugins(["path/to/plugin1.dll", "path/to/plugin2.dll"])
-    .Build();
-
-// Now both your main application and plugins share the same service provider
-var myService = serviceProvider.GetRequiredService<IMyMainService>();
-var pluginService = serviceProvider.GetService<IPluginProvidedService>();
-```
-
-### Advanced Configuration
-
-```csharp
-var serviceProvider = services
-    .AddPluginSDK(configuration, logger)
-    .ConfigureServices(s => {
-        // Add additional services before loading plugins
-        s.AddTransient<IAdditionalService, AdditionalService>();
+    .ConfigureServices(hostServices =>
+    {
+        hostServices.AddScoped<IRequestService, RequestService>();
     })
     .LoadPlugins(pluginPaths)
-    .ConfigureServices(s => {
-        // Add services after plugins are loaded
-        s.AddSingleton<IPostPluginService, PostPluginService>();
-    })
     .Build();
+
+var mainService = appServices.GetRequiredService<IMainService>();
+var pluginManager = appServices.GetRequiredService<PluginManager>();
+var pluginProvider = appServices.GetRequiredService<IPluginServiceProvider>();
 ```
 
-### Plugin Implementation Example
+`ConfigureServices` rebuilds the provider immediately. `LoadPlugins` registers plugin services and rebuilds the provider before initialization.
+
+The overload with plugin paths can load during SDK registration:
 
 ```csharp
-public class MyPlugin : IPlugin
+services.AddPluginSDK(configuration, logger, pluginPaths);
+```
+
+## Plugin registration
+
+Register services in `RegisterServices`, not by resolving them during registration:
+
+```csharp
+public void RegisterServices(IServiceCollection services)
 {
-    public string Name => "My Plugin";
-    public string Description => "Example plugin";
-    public string Version => "1.0.0";
-    public string Author => "Plugin Author";
-    public Dictionary<string, List<string>> PluginDependencies => new();
-
-    private PluginBootstrapContext? _context;
-
-    public void Initialize(PluginBootstrapContext context)
-    {
-        _context = context;
-        
-        // Access shared services
-        var mainService = context.CoreServices.GetRequiredService<IMyMainService>();
-        
-        // Optionally register additional services dynamically
-        context.SharedServiceProvider?.RegisterServicesAndRebuild(services => {
-            services.AddTransient<IDynamicPluginService, DynamicPluginService>();
-        });
-    }
-
-    public void RegisterServices(IServiceCollection services)
-    {
-        // Register plugin services
-        services.AddSingleton<IPluginService, PluginService>();
-        services.AddTransient<IPluginHelper, PluginHelper>();
-    }
+    services.AddSingleton<IPluginService, PluginService>();
+    services.AddTransient<IPluginOperation, PluginOperation>();
 }
 ```
 
-## Benefits
+After all plugin registrations complete, the SDK initializes plugins with `CoreServices` pointing at the rebuilt provider.
 
-1. **Shared DI Container**: Both main application and plugins share the same service provider instance
-2. **Service Consistency**: Services registered by plugins are available to the main application and vice versa
-3. **Dynamic Registration**: Plugins can register additional services during initialization
-4. **Clean Architecture**: Clear separation of concerns with proper DI integration
-5. **Backwards Compatibility**: Existing plugins continue to work with minimal changes
+A plugin can resolve host and plugin services during initialization:
 
-## Migration Guide
-
-### For Main Applications
-
-**Before:**
 ```csharp
-var services = new ServiceCollection();
-// ... register services ...
-var serviceProvider = services.BuildServiceProvider();
-
-var pluginManager = new PluginManager(services, configuration, logger, serviceProvider);
-pluginManager.LoadPlugins(pluginPaths);
-pluginManager.RegisterAllPluginServices();
+public void Initialize(PluginBootstrapContext context)
+{
+    var mainService =
+        context.CoreServices.GetRequiredService<IMainService>();
+    var pluginService =
+        context.CoreServices.GetRequiredService<IPluginService>();
+}
 ```
 
-**After:**
-```csharp
-var services = new ServiceCollection();
-// ... register services ...
+## Dynamic registration
 
-var serviceProvider = services
-    .AddPluginSDK(configuration, logger)
-    .LoadPlugins(pluginPaths)
-    .Build();
+Use `SharedServiceProvider` only when services must be registered after plugin initialization:
+
+```csharp
+context.SharedServiceProvider?.RegisterServicesAndRebuild(services =>
+{
+    services.AddSingleton<ILatePluginService, LatePluginService>();
+});
 ```
 
-### For Plugins
+This method modifies the underlying collection and rebuilds the provider. The old provider is disposed before the new provider replaces it.
 
-The plugin interface remains the same, but plugins now have access to the `SharedServiceProvider` through the bootstrap context for dynamic service registration.
+Avoid repeated provider rebuilds in hot paths. Rebuilding disposes the previous provider and therefore may dispose any services owned by it.
 
-## Thread Safety
+## Provider validation
 
-The `SharedServiceProvider` is designed to be thread-safe for service provider access, but service registration should be done during plugin initialization to avoid race conditions.
+`SharedServiceProvider` builds providers with:
+
+```csharp
+new ServiceProviderOptions
+{
+    ValidateOnBuild = true,
+    ValidateScopes = true,
+};
+```
+
+Missing constructor dependencies can surface when the provider is rebuilt. Keep plugin service lifetimes appropriate: do not capture scoped services in singleton services.
+
+## Disposal
+
+`SharedServiceProvider` implements `IDisposable`. It disposes the current provider. Repeated rebuilds dispose the previous provider and set it to `null` before constructing the replacement.

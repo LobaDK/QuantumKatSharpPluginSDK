@@ -4,41 +4,52 @@ _layout: landing
 
 # QuantumKat Plugin SDK
 
-A comprehensive .NET plugin framework for building extensible applications with Discord.NET integration.
+QuantumKat Plugin SDK loads .NET plugin assemblies, resolves declared plugin dependencies, shares a Microsoft dependency-injection container with plugins, and provides optional Discord message subscriptions.
 
-## Welcome
+## Start here
 
-The QuantumKat Plugin SDK provides a robust foundation for building modular, plugin-based applications in C#. It enables you to:
+1. [Create a plugin](markdown/plugin-interfaces.md)
+2. [Understand loading and lifecycle](markdown/plugin-lifecycle.md)
+3. [Register and resolve services](markdown/dependency-injection.md)
+4. [Use Discord types and message subscriptions](markdown/discord-integration.md)
+5. [Review the public surface](markdown/api-reference.md)
 
-- **Build Extensible Applications**: Load and manage plugins dynamically at runtime
-- **Isolate Plugin Contexts**: Each plugin runs in its own isolated assembly load context to prevent version conflicts
-- **Share Services**: Seamlessly share services between your main application and plugins through dependency injection
-- **Handle Events**: Use a flexible event registry for inter-component communication
-- **Manage Lifecycle**: Handle complex plugin initialization, startup, and shutdown scenarios
+## Minimal host setup
 
-## Getting Started
+```csharp
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using QuantumKat.PluginSDK.Core.Extensions;
+using QuantumKat.PluginSDK.Core.Interfaces;
 
-Start with these key documentation pages:
+IConfiguration configuration = new ConfigurationBuilder()
+    .AddJsonFile("appsettings.json", optional: true)
+    .Build();
 
-1. [Plugin Interfaces](markdown/plugin-interfaces.md) - Learn the core IPlugin and IThreadedPlugin interfaces
-2. [Plugin Lifecycle](markdown/plugin-lifecycle.md) - Understand how plugins are loaded and managed
-3. [Dependency Injection](markdown/dependency-injection.md) - Learn how to use the shared service provider
-5. [Discord Integration](markdown/discord-integration.md) - Build Discord bot plugins (if using Discord.NET)
+using ILoggerFactory loggerFactory = LoggerFactory.Create(builder =>
+    builder.AddConsole());
 
-## Key Features
+ILogger logger = loggerFactory.CreateLogger("QuantumKat");
 
-### Isolated Plugin Loading
-Plugins are loaded in their own `AssemblyLoadContext`, preventing version conflicts and enabling memory management.
+var services = new ServiceCollection();
+services.AddSingleton<IMainService, MainService>();
 
-### Built-in Dependency Injection
-Plugins register their services with the main application's service provider, enabling seamless integration.
+IServiceProvider appServices = services
+    .AddPluginSDK(configuration, logger)
+    .LoadPlugins(["plugins/MyPlugin.dll"])
+    .ConfigureServices(hostServices =>
+        hostServices.AddSingleton<IAfterLoadService, AfterLoadService>())
+    .Build();
 
-### Event-Driven Architecture
-Subscribe to application events using the `IPluginEventRegistry` for loose coupling between components.
+var pluginManager = appServices.GetRequiredService<IPluginManager>();
+await pluginManager.StartAllPluginsAsync(CancellationToken.None);
+```
 
-### Async Support
-Full async/await support with `IThreadedPlugin` for background services and long-running operations.
+## Requirements
 
-## API Reference
-
-For detailed API documentation, see the [API Reference](markdown/api-reference.md) guide.
+- The plugin SDK targets .NET 11.
+- Plugin assemblies must contain a non-abstract type implementing `IPlugin`.
+- Plugins are activated by parameterless construction.
+- Plugin load contexts are collectible and use `AssemblyDependencyResolver` for plugin-local dependencies.
+- The shared provider validates service scopes and service registrations when it is built.

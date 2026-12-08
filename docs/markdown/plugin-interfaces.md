@@ -1,14 +1,8 @@
-# Plugin Interfaces and Base Classes
+# Plugin interfaces
 
-## Overview
+Every plugin implements `IPlugin`. Implementing `IThreadedPlugin` additionally allows the host to start and stop the plugin.
 
-The QuantumKat Plugin SDK provides several core interfaces and base classes that define the contract and behavior for plugins. This document covers all the essential interfaces that plugins can implement.
-
-## Core Interfaces
-
-### IPlugin
-
-The foundational interface that all plugins must implement.
+## IPlugin
 
 ```csharp
 public interface IPlugin
@@ -18,330 +12,137 @@ public interface IPlugin
     string Version { get; }
     string Author { get; }
     Dictionary<string, List<string>> PluginDependencies { get; }
-    
+
     void Initialize(PluginBootstrapContext context);
     void RegisterServices(IServiceCollection services);
 }
 ```
 
-#### Properties
+`Initialize` and `RegisterServices` have default implementations, so metadata-only plugins do not need to override them.
 
-- **Name**: A unique identifier for the plugin
-- **Description**: A brief description of what the plugin does
-- **Version**: The plugin version (used for dependency resolution)
-- **Author**: The plugin author's name
-- **PluginDependencies**: Dependencies on other plugins with version requirements
-
-#### Methods
-
-- **Initialize**: Called during plugin loading to set up the plugin
-- **RegisterServices**: Called to register the plugin's services with the DI container
-
-#### Example Implementation
+An implementation should use a stable name and an exact version string. Names are matched case-insensitively for dependency resolution.
 
 ```csharp
-public class MyPlugin : IPlugin
-{
-    public string Name => "MyAwesomePlugin";
-    public string Description => "Does awesome things";
-    public string Version => "1.0.0";
-    public string Author => "John Doe";
-    
-    public Dictionary<string, List<string>> PluginDependencies => new()
-    {
-        ["SomeRequiredPlugin"] = [">=1.2.0", "<2.0.0"]
-    };
+using Microsoft.Extensions.DependencyInjection;
+using QuantumKat.PluginSDK.Core;
+using QuantumKat.PluginSDK.Core.Interfaces;
 
-    public void Initialize(PluginBootstrapContext context)
-    {
-        var logger = context.Logger;
-        logger.LogInformation("MyAwesomePlugin initialized");
-        
-        // Access configuration
-        var config = context.Configuration;
-        var myValue = config["MyPlugin:SomeValue"];
-        
-        // Access other services
-        var someService = context.CoreServices.GetService<ISomeService>();
-    }
+public sealed class ExamplePlugin : IPlugin
+{
+    public string Name => "ExamplePlugin";
+    public string Description => "Demonstrates plugin registration";
+    public string Version => "1.0.0";
+    public string Author => "Example Author";
+    public Dictionary<string, List<string>> PluginDependencies => [];
 
     public void RegisterServices(IServiceCollection services)
     {
-        services.AddSingleton<IMyPluginService, MyPluginService>();
-        services.AddTransient<IMyHelper, MyHelper>();
+        services.AddSingleton<IExampleService, ExampleService>();
+    }
+
+    public void Initialize(PluginBootstrapContext context)
+    {
+        context.Logger.LogInformation(
+            "{Plugin} loaded from {Directory}",
+            Name,
+            context.PluginDirectory);
+
+        IConfigurationSection section =
+            context.Configuration.GetSection("Plugins:ExamplePlugin");
     }
 }
 ```
 
-### IThreadedPlugin
+## Construction and lifecycle
 
-An extension of `IPlugin` for plugins that need to run background tasks or services.
+- A plugin type must be non-abstract and have a usable parameterless constructor.
+- `RegisterServices` is called for every resolved plugin before any plugin is initialized.
+- `Initialize` is called in dependency order after every plugin's services have been registered and the shared provider has been rebuilt.
+- Keep initialization deterministic; do not start long-running work unless the plugin implements `IThreadedPlugin`.
+- Store the bootstrap context or derived services only as needed; the SDK does not automatically dispose plugin fields.
+
+## IThreadedPlugin
 
 ```csharp
 public interface IThreadedPlugin : IPlugin
 {
+    bool IsRunning { get; }
     Task StartAsync(CancellationToken cancellationToken);
     Task StopAsync(CancellationToken cancellationToken);
 }
 ```
 
-#### When to Use
-
-- Plugins that need to run continuous background processes
-- Plugins that host services (like web servers, schedulers, etc.)
-- Plugins that need graceful startup/shutdown handling
-
-#### Example Implementation
-
 ```csharp
-public class BackgroundServicePlugin : IThreadedPlugin
+public sealed class WorkerPlugin : IThreadedPlugin
 {
-    private readonly Timer _timer;
-    private bool _isRunning;
+    private CancellationTokenSource? _source;
+    private Task? _worker;
 
-    public string Name => "BackgroundService";
-    public string Description => "Runs background tasks";
+    public string Name => "WorkerPlugin";
+    public string Description => "Runs a background loop";
     public string Version => "1.0.0";
-    public string Author => "Plugin Author";
-    public Dictionary<string, List<string>> PluginDependencies => new();
+    public string Author => "Example Author";
+    public Dictionary<string, List<string>> PluginDependencies => [];
+    public bool IsRunning { get; private set; }
 
-    public void Initialize(PluginBootstrapContext context)
+    public Task StartAsync(CancellationToken cancellationToken)
     {
-        // Initialization logic
-    }
+        if (IsRunning)
+            return Task.CompletedTask;
 
-    public void RegisterServices(IServiceCollection services)
-    {
-        services.AddSingleton<IBackgroundTaskService, BackgroundTaskService>();
-    }
-
-    public async Task StartAsync(CancellationToken cancellationToken)
-    {
-        _isRunning = true;
-        
-        // Start your background service
-        _timer = new Timer(DoWork, null, TimeSpan.Zero, TimeSpan.FromMinutes(1));
-        
-        await Task.CompletedTask;
+        _source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        IsRunning = true;
+        _worker = RunAsync(_source.Token);
+        return Task.CompletedTask;
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        _isRunning = false;
-        
-        // Cleanup resources
-        _timer?.Dispose();
-        
-        await Task.CompletedTask;
+        if (_source is null)
+            return;
+
+        await _source.CancelAsync();
+        if (_worker is not null)
+            await _worker.WaitAsync(cancellationToken);
+
+        _source.Dispose();
+        _source = null;
+        IsRunning = false;
     }
 
-    private void DoWork(object? state)
+    private async Task RunAsync(CancellationToken cancellationToken)
     {
-        if (!_isRunning) return;
-        
-        // Your background work here
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            await Task.Delay(TimeSpan.FromMinutes(1), cancellationToken);
+        }
     }
 }
 ```
 
-### IPluginEventRegistry
+The host catches exceptions raised by `StartAsync` or `StopAsync` and logs them. Update `IsRunning` yourself as part of the plugin implementation.
 
-Interface for registering event handlers within plugins.
+## Plugin dependencies
 
-```csharp
-public interface IPluginEventRegistry
-{
-    void SubscribeToMessage(string name, Func<IMessage, Task<bool>> predicate, Func<IMessage, Task> handler);
-    void UnsubscribeFromMessage(string name);
-    void ClearAllSubscriptions();
-    bool IsSubscribed(string name);
-    Dictionary<string, (Func<IMessage, Task<bool>> predicate, Func<IMessage, Task> handler)> GetSubscriptions();
-}
-```
-
-#### Methods
-
-- **SubscribeToMessage**: Register a named event handler with an async predicate filter
-- **UnsubscribeFromMessage**: Remove a specific subscription by name
-- **ClearAllSubscriptions**: Remove all subscriptions from the calling plugin
-- **IsSubscribed**: Check if a subscription exists
-- **GetSubscriptions**: Get all subscriptions for the calling plugin
-
-#### Usage in Plugins
-
-```csharp
-public void Initialize(PluginBootstrapContext context)
-{
-    var eventRegistry = context.EventRegistry;
-    
-    // Subscribe to specific message content
-    eventRegistry?.SubscribeToMessage(
-        "hello-handler",
-        async message => {
-            // Async predicate - returns true if message should be handled
-            return message.Content.StartsWith("!hello");
-        },
-        async message => {
-            // Handle the message
-            await message.Channel.SendMessageAsync("Hello there!");
-        });
-        
-    // Subscribe to messages from specific channels
-    eventRegistry?.SubscribeToMessage(
-        "bot-commands-handler",
-        async message => {
-            return message.Channel.Name == "bot-commands";
-        },
-        HandleBotCommand);
-}
-
-private async Task HandleBotCommand(IMessage message)
-{
-    // Handle the command
-}
-```
-
-#### Subscription Management
-
-```csharp
-public void Initialize(PluginBootstrapContext context)
-{
-    var eventRegistry = context.EventRegistry;
-    
-    // Register handlers
-    eventRegistry?.SubscribeToMessage(
-        "my-handler",
-        async msg => msg.Content.Contains("test"),
-        HandleTestMessage);
-    
-    // Check if subscribed
-    bool isSubscribed = eventRegistry?.IsSubscribed("my-handler") ?? false;
-    
-    // Get all subscriptions for debugging
-    var subs = eventRegistry?.GetSubscriptions();
-    
-    // Unsubscribe from a specific handler
-    eventRegistry?.UnsubscribeFromMessage("my-handler");
-    
-    // Clear all subscriptions from this plugin
-    eventRegistry?.ClearAllSubscriptions();
-}
-```
-
-### IPluginServiceProvider
-
-Interface for managing shared services between the main application and plugins.
-
-```csharp
-public interface IPluginServiceProvider
-{
-    IServiceProvider ServiceProvider { get; }
-    void RebuildServiceProvider();
-    void RegisterServicesAndRebuild(Action<IServiceCollection> serviceRegistration);
-}
-```
-
-#### Dynamic Service Registration
-
-```csharp
-public void Initialize(PluginBootstrapContext context)
-{
-    // Register additional services dynamically
-    context.SharedServiceProvider?.RegisterServicesAndRebuild(services =>
-    {
-        services.AddScoped<IDynamicService, DynamicService>();
-    });
-}
-```
-
-## Plugin Dependency Management
-
-### Version Requirements
-
-The SDK supports semantic version constraints:
-
-- `==1.2.3` - Exactly version 1.2.3
-- `>=1.2.0` - Version 1.2.0 or higher
-- `<=2.0.0` - Version 2.0.0 or lower
-- `>1.1.0` - Higher than version 1.1.0
-- `<3.0.0` - Lower than version 3.0.0
-- `1.2.3` - Exactly version 1.2.3 (same as ==)
-
-### Multiple Constraints
+Declare dependencies by plugin name. Every entry is a list of constraints; all constraints must match the loaded dependency.
 
 ```csharp
 public Dictionary<string, List<string>> PluginDependencies => new()
 {
-    ["DatabasePlugin"] = [">=1.0.0", "<2.0.0"],
-    ["UtilityPlugin"] = ["==1.5.0"],
-    ["LoggingPlugin"] = [">1.2.0"]
+    ["CorePlugin"] = [">=1.0.0", "<2.0.0"],
+    ["LoggingPlugin"] = ["==1.5.0"],
 };
 ```
 
-## Best Practices
+Supported requirement forms:
 
-### 1. Plugin Naming
-- Use descriptive, unique names
-- Avoid spaces and special characters
-- Consider namespacing for organization
+| Requirement | Meaning |
+| --- | --- |
+| `1.2.3` or `==1.2.3` | Exact match |
+| `>=1.2.3` | Lexicographic greater than or equal |
+| `<=1.2.3` | Lexicographic less than or equal |
+| `>1.2.3` | Lexicographic greater than |
+| `<1.2.3` | Lexicographic less than |
+| Empty or whitespace | No version constraint |
 
-### 2. Version Management
-- Follow semantic versioning (SemVer)
-- Update versions when making breaking changes
-- Document version compatibility
-
-### 3. Service Registration
-- Register interfaces, not concrete classes when possible
-- Use appropriate service lifetimes (Singleton, Scoped, Transient)
-- Avoid registering services with conflicting names
-
-### 4. Error Handling
-- Always handle exceptions in event handlers
-- Log errors appropriately
-- Provide meaningful error messages
-
-### 5. Resource Management
-- Implement IDisposable when managing resources
-- Clean up properly in StopAsync for threaded plugins
-- Avoid memory leaks in long-running plugins
-
-## Common Patterns
-
-### Configuration-Driven Plugin
-
-```csharp
-public class ConfigurablePlugin : IPlugin
-{
-    private PluginConfig _config;
-
-    public void Initialize(PluginBootstrapContext context)
-    {
-        _config = context.Configuration
-            .GetSection("MyPlugin")
-            .Get<PluginConfig>() ?? new PluginConfig();
-    }
-}
-
-public class PluginConfig
-{
-    public bool EnableFeature { get; set; } = true;
-    public int MaxRetries { get; set; } = 3;
-    public string ConnectionString { get; set; } = "";
-}
-```
-
-### Service-Dependent Plugin
-
-```csharp
-public class ServiceDependentPlugin : IPlugin
-{
-    private ILogger _logger;
-    private IMyRequiredService _requiredService;
-
-    public void Initialize(PluginBootstrapContext context)
-    {
-        _logger = context.Logger;
-        _requiredService = context.CoreServices.GetRequiredService<IMyRequiredService>();
-    }
-}
-```
+Version checks use `String.CompareOrdinal`; use consistently formatted numeric versions rather than relying on SemVer parsing.
