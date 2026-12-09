@@ -16,7 +16,7 @@ public class PluginManager : IPluginManager
     private readonly IConfiguration _configuration;
     private readonly ILogger _logger;
     private readonly IPluginServiceProvider _sharedServiceProvider;
-    private readonly PluginEventRegistry _eventRegistry = new();
+    private readonly PluginEventRegistry _eventRegistry;
     private int _registeredPluginCount;
     private int _initializedPluginCount;
 
@@ -33,6 +33,8 @@ public class PluginManager : IPluginManager
         _sharedServiceProvider = sharedServiceProvider ?? throw new ArgumentNullException(nameof(sharedServiceProvider));
         _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _eventRegistry = new PluginEventRegistry(_logger);
+        _logger.LogDebug("Plugin manager initialized.");
     }
 
     private class PluginMetadata
@@ -43,6 +45,16 @@ public class PluginManager : IPluginManager
         public required Dictionary<string, List<string>> Dependencies { get; set; }
         public required PluginLoadContext LoadContext { get; set; }
         public required string Path { get; set; }
+    }
+
+    /// <summary>
+    /// Validates the plugin path.
+    /// </summary>
+    /// <param name="pluginPath">The plugin assembly file path to validate.</param>
+    /// <returns>True if the path is not null, not empty, and the file exists; otherwise, false.</returns>
+    private static bool IsValidPluginPath(string pluginPath)
+    {
+        return !string.IsNullOrWhiteSpace(pluginPath) && File.Exists(pluginPath);
     }
 
     /// <summary>
@@ -63,21 +75,14 @@ public class PluginManager : IPluginManager
     /// </list>
     /// If any step fails, the error is logged and the method continues with the next plugin.
     /// </remarks>
-    /// <summary>
-    /// Validates the plugin path.
-    /// </summary>
-    /// <param name="pluginPath">The plugin assembly file path to validate.</param>
-    /// <returns>True if the path is not null, not empty, and the file exists; otherwise, false.</returns>
-    private static bool IsValidPluginPath(string pluginPath)
-    {
-        return !string.IsNullOrWhiteSpace(pluginPath) && File.Exists(pluginPath);
-    }
-
     public void LoadPlugins(IEnumerable<string> pluginPaths, bool throwOnError = false)
     {
+        ArgumentNullException.ThrowIfNull(pluginPaths);
+        string[] paths = [.. pluginPaths];
+        _logger.LogInformation("Loading plugins from {PluginAssemblyCount} assembly paths.", paths.Length);
         var discovered = new List<PluginMetadata>();
 
-        foreach (var pluginDll in pluginPaths)
+        foreach (var pluginDll in paths)
         {
             if (!IsValidPluginPath(pluginDll))
             {
@@ -90,11 +95,14 @@ public class PluginManager : IPluginManager
 
             try
             {
-                var context = new PluginLoadContext(pluginDll);
+                _logger.LogDebug("Loading plugin assembly from {PluginPath}.", pluginDll);
+                var context = new PluginLoadContext(pluginDll, _logger);
                 var assembly = context.LoadFromAssemblyPath(pluginDll);
                 var pluginTypes = assembly.GetTypes()
                     .Where(t => typeof(IPlugin).IsAssignableFrom(t) && !t.IsAbstract)
                     .ToList();
+                _logger.LogDebug("Found {PluginTypeCount} plugin implementation types in {PluginPath}.",
+                    pluginTypes.Count, pluginDll);
 
                 if (pluginTypes.Count == 0)
                 {
@@ -127,6 +135,8 @@ public class PluginManager : IPluginManager
                         LoadContext = context,
                         Path = pluginDll
                     });
+                    _logger.LogInformation("Discovered plugin {PluginName} version {PluginVersion} in {PluginPath}.",
+                        pluginInstance.Name, pluginInstance.Version, pluginDll);
                 }
             }
             catch (Exception ex)
@@ -150,6 +160,7 @@ public class PluginManager : IPluginManager
         }
 
         var nameMap = discovered.ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+        _logger.LogDebug("Resolving dependencies for {PluginCount} discovered plugins.", discovered.Count);
 
         var sorted = new List<PluginMetadata>();
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -171,6 +182,8 @@ public class PluginManager : IPluginManager
 
             foreach (var dep in plugin.Dependencies)
             {
+                _logger.LogDebug("Plugin {PluginName} requires {DependencyName} with version constraints {VersionRequirements}.",
+                    plugin.Name, dep.Key, string.Join(", ", dep.Value));
                 if (!nameMap.TryGetValue(dep.Key, out var depPlugin))
                 {
                     _logger.LogError("Missing dependency: {plugin} requires {dependency}", plugin.Name, dep.Key);
@@ -218,8 +231,10 @@ public class PluginManager : IPluginManager
 
         _loadedPlugins.AddRange(sorted.Select(meta => new LoadedPlugin(meta.Plugin, meta.LoadContext, meta.Path)));
 
+        _logger.LogInformation("Resolved {LoadedPluginCount} plugins; registering plugin services.", sorted.Count);
         RegisterAllPluginServices();
         InitializePlugins(throwOnError);
+        _logger.LogInformation("Plugin loading complete. Registered {LoadedPluginCount} plugins.", _loadedPlugins.Count);
     }
 
     /// <summary>
@@ -265,18 +280,23 @@ public class PluginManager : IPluginManager
     {
         if (_registeredPluginCount == _loadedPlugins.Count)
         {
+            _logger.LogDebug("Plugin services are already registered; skipping service provider rebuild.");
             return;
         }
 
         var firstUnregisteredPlugin = _registeredPluginCount;
+        _logger.LogDebug("Registering services for plugins {FirstPluginIndex} through {LastPluginIndex}.",
+            firstUnregisteredPlugin, _loadedPlugins.Count - 1);
         _sharedServiceProvider.RegisterServicesAndRebuild(services =>
         {
             for (var index = firstUnregisteredPlugin; index < _loadedPlugins.Count; index++)
             {
+                _logger.LogDebug("Registering services from plugin {PluginName}.", _loadedPlugins[index].Plugin.Name);
                 _loadedPlugins[index].Plugin.RegisterServices(services);
             }
         });
         _registeredPluginCount = _loadedPlugins.Count;
+        _logger.LogInformation("Registered services from {RegisteredPluginCount} plugins.", _registeredPluginCount);
     }
 
     private void InitializePlugins(bool throwOnError)
@@ -286,6 +306,7 @@ public class PluginManager : IPluginManager
             var loadedPlugin = _loadedPlugins[_initializedPluginCount++];
             try
             {
+                _logger.LogDebug("Initializing plugin {PluginName}.", loadedPlugin.Plugin.Name);
                 var bootstrapContext = new PluginBootstrapContext
                 {
                     Configuration = _configuration,
@@ -296,6 +317,7 @@ public class PluginManager : IPluginManager
                     SharedServiceProvider = _sharedServiceProvider
                 };
                 loadedPlugin.Plugin.Initialize(bootstrapContext);
+                _logger.LogInformation("Initialized plugin {PluginName}.", loadedPlugin.Plugin.Name);
             }
             catch (Exception ex)
             {
@@ -325,6 +347,7 @@ public class PluginManager : IPluginManager
             return;
         }
 
+        _logger.LogInformation("Starting {ThreadedPluginCount} threaded plugins.", threadedPlugins.Count);
         var tasks = new List<Task>();
         foreach (IThreadedPlugin threadedPlugin in threadedPlugins)
         {
@@ -332,7 +355,9 @@ public class PluginManager : IPluginManager
             {
                 try
                 {
+                    _logger.LogDebug("Starting plugin {PluginName}.", threadedPlugin.Name);
                     await threadedPlugin.StartAsync(cancellationToken);
+                    _logger.LogInformation("Started plugin {PluginName}.", threadedPlugin.Name);
                 }
                 catch (Exception ex)
                 {
@@ -360,6 +385,7 @@ public class PluginManager : IPluginManager
             return;
         }
 
+        _logger.LogInformation("Stopping {ThreadedPluginCount} threaded plugins.", threadedPlugins.Count);
         var tasks = new List<Task>();
         foreach (IThreadedPlugin threadedPlugin in threadedPlugins)
         {
@@ -367,7 +393,9 @@ public class PluginManager : IPluginManager
             {
                 try
                 {
+                    _logger.LogDebug("Stopping plugin {PluginName}.", threadedPlugin.Name);
                     await threadedPlugin.StopAsync(cancellationToken);
+                    _logger.LogInformation("Stopped plugin {PluginName}.", threadedPlugin.Name);
                 }
                 catch (Exception ex)
                 {
@@ -389,7 +417,9 @@ public class PluginManager : IPluginManager
 
         try
         {
+            _logger.LogDebug("Starting plugin {PluginName}.", plugin.Name);
             await plugin.StartAsync(cancellationToken);
+            _logger.LogInformation("Started plugin {PluginName}.", plugin.Name);
         }
         catch (Exception ex)
         {
@@ -408,7 +438,9 @@ public class PluginManager : IPluginManager
 
         try
         {
+            _logger.LogDebug("Stopping plugin {PluginName}.", plugin.Name);
             await plugin.StopAsync(cancellationToken);
+            _logger.LogInformation("Stopped plugin {PluginName}.", plugin.Name);
         }
         catch (Exception ex)
         {
@@ -422,6 +454,7 @@ public class PluginManager : IPluginManager
     /// <param name="message">The <see cref="IMessage"/> to dispatch.</param>
     public async Task DispatchMessageAsync(IMessage message)
     {
+        _logger.LogDebug("Dispatching message {MessageId} to plugin handlers.", message.Id);
         await _eventRegistry.DispatchMessageAsync(message);
     }
 }

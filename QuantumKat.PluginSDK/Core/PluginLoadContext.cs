@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.Loader;
+using Microsoft.Extensions.Logging;
 
 namespace QuantumKat.PluginSDK.Core;
 
@@ -10,9 +11,10 @@ namespace QuantumKat.PluginSDK.Core;
 /// This context is used to load plugin assemblies from a specified path, allowing for dynamic loading
 /// and isolation of plugin dependencies. It resolves assembly dependencies using the provided path.
 /// </remarks>
-public class PluginLoadContext(string pluginPath) : AssemblyLoadContext(true)
+public class PluginLoadContext(string pluginPath, ILogger? logger = null) : AssemblyLoadContext(true)
 {
     private readonly AssemblyDependencyResolver _resolver = new(pluginPath);
+    private readonly ILogger? _logger = logger;
 
     /// <summary>
     /// Loads the assembly with the specified <paramref name="assemblyName"/>.
@@ -28,10 +30,20 @@ public class PluginLoadContext(string pluginPath) : AssemblyLoadContext(true)
             .FirstOrDefault(a => string.Equals(a.GetName().Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase));
         if (defaultAssembly != null)
         {
+            _logger?.LogDebug("Resolved plugin dependency {AssemblyName} from the default load context.", assemblyName);
             return defaultAssembly;
         }
 
         string? assemblyPath = _resolver.ResolveAssemblyToPath(assemblyName);
+        if (assemblyPath is not null)
+        {
+            _logger?.LogDebug("Resolved plugin dependency {AssemblyName} to {AssemblyPath}.", assemblyName, assemblyPath);
+        }
+        else
+        {
+            _logger?.LogDebug("No plugin-local dependency found for {AssemblyName}; deferring resolution.", assemblyName);
+        }
+
         return assemblyPath != null ? LoadFromAssemblyPath(assemblyPath) : null;
     }
 }

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using QuantumKat.PluginSDK.Core.Interfaces;
 
 namespace QuantumKat.PluginSDK.Core;
@@ -11,9 +12,10 @@ namespace QuantumKat.PluginSDK.Core;
 /// Initializes a new instance of the <see cref="SharedServiceProvider"/> class.
 /// </remarks>
 /// <param name="serviceCollection">The service collection to build the service provider from.</param>
-public class SharedServiceProvider(IServiceCollection serviceCollection) : IPluginServiceProvider, IDisposable
+public class SharedServiceProvider(IServiceCollection serviceCollection, ILogger? logger = null) : IPluginServiceProvider, IDisposable
 {
     private readonly IServiceCollection _serviceCollection = serviceCollection ?? throw new ArgumentNullException(nameof(serviceCollection));
+    private readonly ILogger? _logger = logger;
     private IServiceProvider? _serviceProvider;
     private bool _disposed;
     private readonly object _lock = new();
@@ -28,7 +30,12 @@ public class SharedServiceProvider(IServiceCollection serviceCollection) : IPlug
             {
                 ObjectDisposedException.ThrowIf(_disposed, nameof(SharedServiceProvider));
 
-                _serviceProvider ??= _serviceCollection.BuildServiceProvider(new ServiceProviderOptions{ValidateOnBuild = true, ValidateScopes = true});
+                if (_serviceProvider is null)
+                {
+                    _logger?.LogDebug("Building the initial shared service provider with {ServiceCount} service registrations.",
+                        _serviceCollection.Count);
+                    _serviceProvider = BuildServiceProvider();
+                }
 
                 return _serviceProvider;
             }
@@ -40,6 +47,7 @@ public class SharedServiceProvider(IServiceCollection serviceCollection) : IPlug
     {
         lock (_lock)
         {
+            _logger?.LogDebug("Rebuilding the shared service provider.");
             RefreshServiceProvider();
         }
     }
@@ -52,6 +60,7 @@ public class SharedServiceProvider(IServiceCollection serviceCollection) : IPlug
         {
             ObjectDisposedException.ThrowIf(_disposed, nameof(SharedServiceProvider));
 
+            _logger?.LogDebug("Registering services before rebuilding the shared service provider.");
             serviceRegistration(_serviceCollection);
             RefreshServiceProvider();
         }
@@ -66,6 +75,7 @@ public class SharedServiceProvider(IServiceCollection serviceCollection) : IPlug
         {
             if (_disposed) return;
 
+            _logger?.LogDebug("Disposing the shared service provider.");
             if (_serviceProvider is IDisposable disposable)
             {
                 disposable.Dispose();
@@ -87,6 +97,16 @@ public class SharedServiceProvider(IServiceCollection serviceCollection) : IPlug
             _serviceProvider = null;
         }
 
-        _serviceProvider = _serviceCollection.BuildServiceProvider(new ServiceProviderOptions{ValidateOnBuild = true, ValidateScopes = true});
+        _logger?.LogDebug("Building shared service provider with {ServiceCount} service registrations.",
+            _serviceCollection.Count);
+        _serviceProvider = BuildServiceProvider();
+    }
+
+    private IServiceProvider BuildServiceProvider()
+    {
+        IServiceProvider serviceProvider = _serviceCollection.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
+        _logger?.LogDebug("Shared service provider build completed.");
+        return serviceProvider;
     }
 }

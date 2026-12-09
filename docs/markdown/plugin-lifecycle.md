@@ -35,6 +35,8 @@ When strict loading is enabled, failures stop the load operation rather than bei
 6. The shared provider is rebuilt once for that registration pass.
 7. `Initialize` is called for each plugin in the resolved order.
 
+For plugin-local dependency resolution, deploy the plugin DLL beside its `.deps.json` file and runtime dependency DLLs. The SDK's `AssemblyDependencyResolver` uses that manifest to locate dependencies; copying only the plugin DLL is not sufficient. The bot's build target stages built-in plugins and their runtime files in separate subdirectories.
+
 Assemblies are not unloaded through a public SDK API. `PluginLoadContext` is collectible, but no unload method or lifecycle disposal method is currently exposed.
 
 ## Bootstrap context
@@ -57,6 +59,8 @@ public sealed class PluginBootstrapContext
 - `PluginDirectory` is the directory containing the plugin assembly.
 - `SharedServiceProvider` can register services and rebuild the provider.
 - `EventRegistry` can register Discord `IMessage` predicates and handlers.
+
+The SDK writes plugin discovery, dependency resolution, service registration, initialization, lifecycle, assembly resolution, and event-dispatch diagnostics through the host-provided `ILogger`. Lifecycle events and failures are logged at information/warning/error levels; detailed resolution and dispatch steps use debug level. Configure the host logging provider to allow `Debug` if those detailed messages are needed.
 
 ## Threaded plugin lifecycle
 

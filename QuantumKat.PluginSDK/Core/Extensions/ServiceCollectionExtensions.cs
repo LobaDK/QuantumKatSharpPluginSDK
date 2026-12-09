@@ -44,7 +44,8 @@ public static class ServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(logger);
 
-        var sharedServiceProvider = new SharedServiceProvider(services);
+        logger.LogDebug("Registering Plugin SDK services.");
+        var sharedServiceProvider = new SharedServiceProvider(services, logger);
         services.AddSingleton<IPluginServiceProvider>(sharedServiceProvider);
 
         var pluginManager = new PluginManager(sharedServiceProvider, configuration, logger);
@@ -54,7 +55,12 @@ public static class ServiceCollectionExtensions
         var builder = new PluginSDKBuilder(sharedServiceProvider, pluginManager);
         if (pluginPaths is not null)
         {
+            logger.LogDebug("Loading plugin assemblies supplied during Plugin SDK registration.");
             builder.LoadPlugins(pluginPaths);
+        }
+        else
+        {
+            logger.LogDebug("Plugin SDK registered without initial plugin assembly paths.");
         }
 
         return builder;

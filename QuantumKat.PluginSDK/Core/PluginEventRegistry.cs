@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Reflection;
 using Discord;
+using Microsoft.Extensions.Logging;
 using QuantumKat.PluginSDK.Core.Interfaces;
 
 namespace QuantumKat.PluginSDK.Core;
@@ -14,6 +15,13 @@ namespace QuantumKat.PluginSDK.Core;
 /// </remarks>
 public class PluginEventRegistry : IPluginEventRegistry
 {
+    private readonly ILogger? _logger;
+
+    public PluginEventRegistry(ILogger? logger = null)
+    {
+        _logger = logger;
+    }
+
     /// <summary>
     /// Holds the registered message handlers along with their predicates.
     /// </summary>
@@ -59,8 +67,13 @@ public class PluginEventRegistry : IPluginEventRegistry
 
         if (!handlersDict.TryAdd(name, newHandler))
         {
+            _logger?.LogWarning("Plugin {PluginAssembly} attempted to register duplicate message subscription {SubscriptionName}.",
+                assemblyName, name);
             throw new InvalidOperationException($"Subscription '{name}' already exists.");
         }
+
+        _logger?.LogDebug("Registered message subscription {SubscriptionName} for plugin {PluginAssembly}.",
+            name, assemblyName);
     }
 
     /// <summary>
@@ -77,12 +90,26 @@ public class PluginEventRegistry : IPluginEventRegistry
                 try
                 {
                     var (predicate, handlerFunc) = handler.Value;
+                    _logger?.LogDebug("Evaluating message subscription {SubscriptionName} for message {MessageId}.",
+                        handler.Key, message.Id);
                     if (await predicate(message))
+                    {
+                        _logger?.LogDebug("Invoking message subscription {SubscriptionName} for message {MessageId}.",
+                            handler.Key, message.Id);
                         await handlerFunc(message);
+                    }
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"Error in plugin handler '{handler.Key}': {ex}");
+                    if (_logger is null)
+                    {
+                        Console.WriteLine($"Error in plugin handler '{handler.Key}': {ex}");
+                    }
+                    else
+                    {
+                        _logger.LogError(ex, "Plugin message subscription {SubscriptionName} failed for message {MessageId}.",
+                            handler.Key, message.Id);
+                    }
                 }
             }
         }
@@ -109,6 +136,8 @@ public class PluginEventRegistry : IPluginEventRegistry
             if (toRemove.Key != null)
             {
                 values.TryRemove(toRemove.Key, out _);
+                _logger?.LogDebug("Removed message subscription {SubscriptionName} for plugin {PluginAssembly}.",
+                    name, assemblyName);
             }
         }
     }
@@ -129,6 +158,7 @@ public class PluginEventRegistry : IPluginEventRegistry
         if (_messageHandlers.TryGetValue(assemblyName, out var values) && values is not null)
         {
             _messageHandlers.TryRemove(assemblyName, out _);
+            _logger?.LogDebug("Removed all message subscriptions for plugin {PluginAssembly}.", assemblyName);
         }
     }
 
